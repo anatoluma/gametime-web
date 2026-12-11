@@ -1,4 +1,5 @@
 import { supabase } from "@/lib/supabase/client";
+import type { SupabaseClient } from "@supabase/supabase-js";
 
 export const EXCLUDED_TEAM_NAMES = ["Veterans"] as const;
 
@@ -40,8 +41,13 @@ export async function getAvailableSeasons(): Promise<Season[]> {
 }
 
 /** Returns the season currently flagged is_current, or the newest season as fallback. */
-export async function getCurrentSeason(): Promise<string> {
-  const seasons = await getAvailableSeasons();
+export async function getCurrentSeason(client: SupabaseClient = supabase): Promise<string> {
+  const { data, error } = await client
+    .from("seasons")
+    .select("season, is_current")
+    .order("season", { ascending: false });
+  if (error) throw error;
+  const seasons = (data ?? []) as Season[];
   return seasons.find((s) => s.is_current)?.season ?? seasons[0]?.season ?? "2025/26";
 }
 

@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 import { useParams } from "next/navigation";
-import { supabase } from "@/lib/supabase/client";
+import { publicSupabase as supabase } from "@/lib/supabase/public-client";
 import { getCurrentSeason } from "@/lib/league";
 import { useT } from "@/app/components/LanguageProvider";
 import Crest from "@/app/components/home/Crest";
@@ -60,67 +60,79 @@ export default function TeamPage() {
   const [games, setGames] = useState<Game[]>([]);
   const [teamsById, setTeamsById] = useState<TeamMap>({});
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
     async function load() {
       if (!teamId) return;
       setLoading(true);
+      setError(false);
 
-      const { data: allTeams } = await supabase.from("teams").select("team_id, team_name, logo_url");
-      if (cancelled) return;
-      const map: TeamMap = {};
-      ((allTeams ?? []) as Array<{ team_id: string; team_name: string; logo_url: string | null }>).forEach((t) => (map[t.team_id] = { name: t.team_name, logoUrl: t.logo_url }));
-      setTeamsById(map);
+      try {
+        const { data: allTeams, error: teamsError } = await supabase.from("teams").select("team_id, team_name, logo_url");
+        if (teamsError) throw teamsError;
+        if (cancelled) return;
+        const map: TeamMap = {};
+        ((allTeams ?? []) as Array<{ team_id: string; team_name: string; logo_url: string | null }>).forEach((t) => (map[t.team_id] = { name: t.team_name, logoUrl: t.logo_url }));
+        setTeamsById(map);
 
-      const { data: teamData, error: teamError } = await supabase.from("teams").select("*").eq("team_id", teamId).maybeSingle();
-      if (cancelled) return;
-      if (teamError) { setLoading(false); return; }
-      if (!teamData) { setTeam(null); setLoading(false); return; }
-      setTeam(teamData as Team);
+        const { data: teamData, error: teamError } = await supabase.from("teams").select("*").eq("team_id", teamId).maybeSingle();
+        if (cancelled) return;
+        if (teamError) throw teamError;
+        if (!teamData) { setTeam(null); return; }
+        setTeam(teamData as Team);
 
-      const season = await getCurrentSeason();
-      const [rosterRes, gamesRes] = await Promise.all([
-        supabase
-          .from("player_seasons")
-          .select("jersey_number, players(player_id, first_name, last_name, photo_url, position)")
-          .eq("team_id", teamId)
-          .eq("season", season)
-          .eq("is_active", true)
-          .order("jersey_number"),
-        supabase.from("games").select("*").or(`home_team_id.eq.${teamId},away_team_id.eq.${teamId}`).order("tipoff", { ascending: false })
-      ]);
+        const season = await getCurrentSeason(supabase);
+        const [rosterRes, gamesRes] = await Promise.all([
+          supabase
+            .from("player_seasons")
+            .select("jersey_number, players(player_id, first_name, last_name, photo_url, position)")
+            .eq("team_id", teamId)
+            .eq("season", season)
+            .eq("is_active", true)
+            .order("jersey_number"),
+          supabase.from("games").select("*").or(`home_team_id.eq.${teamId},away_team_id.eq.${teamId}`).order("tipoff", { ascending: false })
+        ]);
 
-      if (cancelled) return;
-      const rosterRows = (rosterRes.data ?? []) as unknown as Array<{
-        jersey_number: number | null;
-        players: Player | Player[] | null;
-      }>;
-      const currentRoster = rosterRows.flatMap((row) => {
-        const player = Array.isArray(row.players) ? row.players[0] : row.players;
-        return player ? [{ ...player, jersey_number: row.jersey_number }] : [];
-      });
-      setRoster(currentRoster.sort(compareRosterPlayers));
-      const allGames = (gamesRes.data ?? []) as Game[];
-      setGames(allGames);
+        if (cancelled) return;
+        if (rosterRes.error) throw rosterRes.error;
+        if (gamesRes.error) throw gamesRes.error;
+        const rosterRows = (rosterRes.data ?? []) as unknown as Array<{
+          jersey_number: number | null;
+          players: Player | Player[] | null;
+        }>;
+        const currentRoster = rosterRows.flatMap((row) => {
+          const player = Array.isArray(row.players) ? row.players[0] : row.players;
+          return player ? [{ ...player, jersey_number: row.jersey_number }] : [];
+        });
+        setRoster(currentRoster.sort(compareRosterPlayers));
+        const allGames = (gamesRes.data ?? []) as Game[];
+        setGames(allGames);
 
-      const finished = allGames.filter(isCompletedGame);
-      let wins = 0, losses = 0, pf = 0, pa = 0;
-      for (const g of finished) {
-        const isHome = g.home_team_id === teamId;
-        const s = isHome ? (g.home_score ?? 0) : (g.away_score ?? 0);
-        const c = isHome ? (g.away_score ?? 0) : (g.home_score ?? 0);
-        pf += s; pa += c;
-        if (s > c) wins += 1; else losses += 1;
+        const finished = allGames.filter(isCompletedGame);
+        let wins = 0, losses = 0, pf = 0, pa = 0;
+        for (const g of finished) {
+          const isHome = g.home_team_id === teamId;
+          const s = isHome ? (g.home_score ?? 0) : (g.away_score ?? 0);
+          const c = isHome ? (g.away_score ?? 0) : (g.home_score ?? 0);
+          pf += s; pa += c;
+          if (s > c) wins += 1; else losses += 1;
+        }
+        setSummary({ gamesPlayed: finished.length, wins, losses, pf, pa, diff: pf - pa });
+      } catch (loadError) {
+        console.error("Failed to load team page:", loadError);
+        if (!cancelled) setError(true);
+      } finally {
+        if (!cancelled) setLoading(false);
       }
-      setSummary({ gamesPlayed: finished.length, wins, losses, pf, pa, diff: pf - pa });
-      setLoading(false);
     }
     load();
     return () => { cancelled = true; };
   }, [teamId]);
 
   if (loading) return <div className="p-20 text-center font-semibold uppercase" style={{ color: "var(--muted)" }}>{t("team_loading")}</div>;
+  if (error) return <div className="p-20 text-center font-semibold uppercase text-red-400">{t("team_error")}</div>;
   if (!team) return <div className="p-20 text-center font-semibold uppercase tracking-widest text-red-400">{t("team_not_found")} ({teamId})</div>;
 
   return (
